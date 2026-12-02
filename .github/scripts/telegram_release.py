@@ -21,7 +21,18 @@ def request_json(request, label, timeout=30):
         with urlopen(request, timeout=timeout) as response:
             return json.load(response)
     except HTTPError as error:
-        raise RuntimeError(f"{label}: HTTP {error.code}") from None
+        detail = ""
+        if label.startswith("Telegram "):
+            try:
+                description = json.loads(error.read(8192)).get("description", "")
+                if isinstance(description, str):
+                    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+                    if token:
+                        description = description.replace(token, "[redacted]")
+                    detail = f" ({' '.join(description.split())[:200]})" if description else ""
+            except (OSError, ValueError):
+                pass
+        raise RuntimeError(f"{label}: HTTP {error.code}{detail}") from None
     except (URLError, TimeoutError):
         raise RuntimeError(f"{label}: connection failed or timed out") from None
 
@@ -56,7 +67,7 @@ def check_channel(token, chat_id):
     chat = telegram(token, "getChat", {"chat_id": chat_id})
     if chat.get("type") != "channel":
         raise RuntimeError("TELEGRAM_CHAT_ID must point to a Telegram channel.")
-    member = telegram(token, "getChatMember", {"chat_id": chat_id, "user_id": bot["id"]})
+    member = telegram(token, "getChatMember", {"chat_id": chat["id"], "user_id": bot["id"]})
     if member.get("status") != "administrator" or not member.get("can_post_messages"):
         raise RuntimeError("The bot needs the channel's Post Messages permission.")
     print("Telegram channel and posting permission verified. No message was sent.")
