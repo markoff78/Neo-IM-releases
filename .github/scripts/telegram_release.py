@@ -1,0 +1,166 @@
+"""Mirror a published Neo IM release in its Telegram channel."""
+
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+MAX_APK_BYTES = 50_000_000
+CAPTION_LIMIT = 1024
+MESSAGE_LIMIT = 4096
+
+
+def request_json(request, label, timeout=30):
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise RuntimeError(f"{label}: HTTP {error.code}") from None
+    except (URLError, TimeoutError):
+        raise RuntimeError(f"{label}: connection failed or timed out") from None
+
+
+def telegram(token, method, fields, apk=None):
+    headers = {"Content-Type": "application/json"}
+    data = json.dumps(fields, ensure_ascii=False).encode()
+    if apk is not None:
+        name, content = apk
+        boundary = uuid4().hex
+        parts = [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+            for key, value in fields.items()
+        ]
+        parts.extend((
+            f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+            'Content-Type: application/vnd.android.package-archive\r\n\r\n'.encode(),
+            content,
+            f"\r\n--{boundary}--\r\n".encode(),
+        ))
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        data = b"".join(parts)
+    request = Request(f"https://api.telegram.org/bot{token}/{method}", data=data, headers=headers)
+    result = request_json(request, f"Telegram {method}", timeout=120)
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram {method} refused the request.")
+    return result["result"]
+
+
+def check_channel(token, chat_id):
+    bot = telegram(token, "getMe", {})
+    chat = telegram(token, "getChat", {"chat_id": chat_id})
+    if chat.get("type") != "channel":
+        raise RuntimeError("TELEGRAM_CHAT_ID must point to a Telegram channel.")
+    member = telegram(token, "getChatMember", {"chat_id": chat_id, "user_id": bot["id"]})
+    if member.get("status") != "administrator" or not member.get("can_post_messages"):
+        raise RuntimeError("The bot needs the channel's Post Messages permission.")
+    print("Telegram channel and posting permission verified. No message was sent.")
+
+
+def find_apk(release, repository):
+    tag = release["tag_name"]
+    if not re.fullmatch(r"v?\d+\.\d+\.\d+[A-Za-z0-9.-]*", tag):
+        raise RuntimeError("Unexpected release tag.")
+    expected_name = f"NeoIM-{tag}.apk"
+    url = f"https://api.github.com/repos/{repository}/releases/{int(release['id'])}"
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"}
+    for attempt in range(7):
+        current = request_json(Request(url, headers=headers), "GitHub release")
+        if current.get("draft"):
+            raise RuntimeError("The release is a draft.")
+        for asset in current["assets"]:
+            if asset["name"] == expected_name and asset.get("state") == "uploaded":
+                return asset
+        if attempt < 6:
+            time.sleep(10)
+    raise RuntimeError(f"The published release has no uploaded {expected_name}.")
+
+
+def download_apk(asset, repository):
+    url = asset["browser_download_url"]
+    if not url.startswith(f"https://github.com/{repository}/releases/download/"):
+        raise RuntimeError("Unexpected APK download address.")
+    if not 0 < asset["size"] <= MAX_APK_BYTES:
+        raise RuntimeError("The APK exceeds Telegram's 50 MB Bot API upload limit or is empty.")
+    try:
+        with urlopen(url, timeout=45) as response:
+            content = response.read(MAX_APK_BYTES + 1)
+    except (URLError, TimeoutError):
+        raise RuntimeError("Could not download the release APK from GitHub.") from None
+    if len(content) != asset["size"]:
+        raise RuntimeError("The APK download size does not match the GitHub release.")
+    digest = asset.get("digest")
+    if digest and digest != f"sha256:{hashlib.sha256(content).hexdigest()}":
+        raise RuntimeError("The APK checksum does not match the GitHub release.")
+    return asset["name"], content
+
+
+def text_units(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def split_message(text, limit):
+    while text:
+        if text_units(text) <= limit:
+            yield text
+            break
+        prefix = text[:limit].encode("utf-16-le")[:limit * 2].decode("utf-16-le", errors="ignore")
+        end = len(prefix)
+        newline = text.rfind("\n", 0, end)
+        if newline >= end // 2:
+            end = newline + 1
+        yield text[:end]
+        text = text[end:]
+
+
+def publish(token, chat_id, event):
+    release = event["release"]
+    repository = event["repository"]["full_name"]
+    apk = download_apk(find_apk(release, repository), repository)
+    title = (release.get("name") or "").strip() or release["tag_name"]
+    notes = (release.get("body") or "").strip()
+    summary = notes if notes.startswith(title) else "\n\n".join(filter(None, (title, notes)))
+    url = release["html_url"]
+    caption = f"{summary}\n\n{url}"
+    too_long = text_units(caption) > CAPTION_LIMIT
+    if too_long:
+        caption = f"{next(split_message(title, 800)).strip()}\n\n{url}"
+    post = telegram(token, "sendDocument", {"chat_id": chat_id, "caption": caption}, apk)
+    print(f"Published {apk[0]} as Telegram message {post['message_id']}.")
+    if too_long:
+        for chunk in split_message(notes or summary, MESSAGE_LIMIT):
+            telegram(token, "sendMessage", {
+                "chat_id": chat_id,
+                "text": chunk,
+                "reply_parameters": {"message_id": post["message_id"]},
+            })
+
+
+def main():
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise RuntimeError("Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in GitHub Actions secrets.")
+    if re.fullmatch(r"-?\d+", chat_id):
+        chat_id = int(chat_id)
+    elif not re.fullmatch(r"@[A-Za-z0-9_]+", chat_id):
+        raise RuntimeError("TELEGRAM_CHAT_ID must be a channel username beginning with @ or a numeric channel ID.")
+    event_name = os.environ["GITHUB_EVENT_NAME"]
+    if event_name == "workflow_dispatch":
+        check_channel(token, chat_id)
+    elif event_name == "release":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        if event.get("action") == "published" and not event["release"].get("draft"):
+            publish(token, chat_id, event)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as error:
+        sys.exit(str(error))
