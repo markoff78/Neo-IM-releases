@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from html import escape
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -43,9 +44,13 @@ def telegram(token, method, fields, apk=None):
     if apk is not None:
         name, content = apk
         boundary = uuid4().hex
+        form_fields = {
+            key: json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value
+            for key, value in fields.items()
+        }
         parts = [
             f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
-            for key, value in fields.items()
+            for key, value in form_fields.items()
         ]
         parts.extend((
             f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
@@ -129,6 +134,18 @@ def split_message(text, limit):
         text = text[end:]
 
 
+def format_notes(text, bold_title=False):
+    lines = text.split("\n")
+    formatted = []
+    for index, line in enumerate(lines):
+        line_html = re.sub(r"`([^`]+)`", r"<code>\1</code>", escape(line))
+        section = line.strip() and index + 1 < len(lines) and lines[index + 1].lstrip().startswith(("• ", "- "))
+        if (bold_title and index == 0) or section:
+            line_html = f"<b>{line_html}</b>"
+        formatted.append(line_html)
+    return "\n".join(formatted)
+
+
 def publish(token, chat_id, event):
     release = event["release"]
     repository = event["repository"]["full_name"]
@@ -136,18 +153,21 @@ def publish(token, chat_id, event):
     title = (release.get("name") or "").strip() or release["tag_name"]
     notes = (release.get("body") or "").strip()
     summary = notes if notes.startswith(title) else "\n\n".join(filter(None, (title, notes)))
-    url = release["html_url"]
-    caption = f"{summary}\n\n{url}"
-    too_long = text_units(caption) > CAPTION_LIMIT
-    if too_long:
-        caption = f"{next(split_message(title, 800)).strip()}\n\n{url}"
-    post = telegram(token, "sendDocument", {"chat_id": chat_id, "caption": caption}, apk)
+    too_long = text_units(summary) > CAPTION_LIMIT
+    caption = next(split_message(title, CAPTION_LIMIT)).strip() if too_long else summary
+    post = telegram(token, "sendDocument", {
+        "chat_id": chat_id,
+        "caption": format_notes(caption, bold_title=True),
+        "parse_mode": "HTML",
+        "reply_markup": {"inline_keyboard": [[{"text": "Релиз на GitHub", "url": release["html_url"]}]]},
+    }, apk)
     print(f"Published {apk[0]} as Telegram message {post['message_id']}.")
     if too_long:
         for chunk in split_message(notes or summary, MESSAGE_LIMIT):
             telegram(token, "sendMessage", {
                 "chat_id": chat_id,
-                "text": chunk,
+                "text": format_notes(chunk),
+                "parse_mode": "HTML",
                 "reply_parameters": {"message_id": post["message_id"]},
             })
 
