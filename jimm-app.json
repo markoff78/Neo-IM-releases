@@ -1,0 +1,33 @@
+{
+  "$schema": "https://jimm.online/store/manifest.schema.json",
+  "schema": 1,
+  "id": "neo-im",
+  "name": "Neo IM",
+  "summary": "Мессенджер для Android с поддержкой OSCAR и XMPP.",
+  "description": "Neo IM объединяет несколько учётных записей в одном списке контактов. Можно одновременно оставаться в сети на Jimm.online и других совместимых серверах OSCAR, а также в XMPP.\n\nВ чатах есть ответы с цитатой, поиск по истории, анимированные смайлы и передача файлов, если её поддерживает сервер или клиент собеседника. Внешний вид можно настроить с помощью классического стиля(аля десктоп QIP), Neo и Neo Glass, а также светлой, тёмной и AMOLED-тем.",
+  "icon": "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/neo-im.png",
+  "category": "client",
+  "developer": {
+    "name": "markoff78",
+    "url": "https://github.com/markoff78"
+  },
+  "homepage": "https://t.me/neoim_official",
+  "platforms": [
+    {
+      "os": "android",
+      "min_version": "9",
+      "source": {
+        "type": "github",
+        "repo": "markoff78/Neo-IM-releases"
+      }
+    }
+  ],
+  "screenshots": [
+    "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/jimmstore/contacts-amoled.png",
+    "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/jimmstore/contacts-light.png",
+    "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/jimmstore/contacts-classic.png",
+    "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/jimmstore/appearance.png",
+    "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/jimmstore/in-app-updates.png",
+    "https://raw.githubusercontent.com/markoff78/Neo-IM-releases/main/assets/jimmstore/now-playing.png"
+  ]
+}
