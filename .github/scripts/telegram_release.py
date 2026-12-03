@@ -149,19 +149,21 @@ def format_notes(text, bold_title=False):
 def publish(token, chat_id, event):
     release = event["release"]
     repository = event["repository"]["full_name"]
-    apk = download_apk(find_apk(release, repository), repository)
+    asset = find_apk(release, repository)
+    apk = download_apk(asset, repository)
     title = (release.get("name") or "").strip() or release["tag_name"]
     notes = (release.get("body") or "").strip()
     summary = notes if notes.startswith(title) else "\n\n".join(filter(None, (title, notes)))
-    too_long = text_units(summary) > CAPTION_LIMIT
-    caption = next(split_message(title, CAPTION_LIMIT)).strip() if too_long else summary
+    link_label = "Скачать APK с GitHub"
+    caption_limit = CAPTION_LIMIT - text_units("\n\n" + link_label)
+    too_long = text_units(summary) > caption_limit
+    caption = next(split_message(title, caption_limit)).strip() if too_long else summary
+    download_link = f'<a href="{escape(asset["browser_download_url"], quote=True)}">{link_label}</a>'
     fields = {
         "chat_id": chat_id,
-        "caption": format_notes(caption, bold_title=True),
+        "caption": f"{format_notes(caption, bold_title=True)}\n\n{download_link}",
         "parse_mode": "HTML",
     }
-    if release["tag_name"] != "v0.1.32b":
-        fields["reply_markup"] = {"inline_keyboard": [[{"text": "Релиз на GitHub", "url": release["html_url"]}]]}
     post = telegram(token, "sendDocument", fields, apk)
     print(f"Published {apk[0]} as Telegram message {post['message_id']}.")
     if too_long:
