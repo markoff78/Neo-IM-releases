@@ -155,12 +155,14 @@ def publish(token, chat_id, event):
     summary = notes if notes.startswith(title) else "\n\n".join(filter(None, (title, notes)))
     too_long = text_units(summary) > CAPTION_LIMIT
     caption = next(split_message(title, CAPTION_LIMIT)).strip() if too_long else summary
-    post = telegram(token, "sendDocument", {
+    fields = {
         "chat_id": chat_id,
         "caption": format_notes(caption, bold_title=True),
         "parse_mode": "HTML",
-        "reply_markup": {"inline_keyboard": [[{"text": "Релиз на GitHub", "url": release["html_url"]}]]},
-    }, apk)
+    }
+    if release["tag_name"] != "v0.1.32b":
+        fields["reply_markup"] = {"inline_keyboard": [[{"text": "Релиз на GitHub", "url": release["html_url"]}]]}
+    post = telegram(token, "sendDocument", fields, apk)
     print(f"Published {apk[0]} as Telegram message {post['message_id']}.")
     if too_long:
         for chunk in split_message(notes or summary, MESSAGE_LIMIT):
