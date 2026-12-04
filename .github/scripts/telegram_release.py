@@ -15,6 +15,7 @@ from uuid import uuid4
 MAX_APK_BYTES = 50_000_000
 CAPTION_LIMIT = 1024
 MESSAGE_LIMIT = 4096
+RELEASE_TAG_PATTERN = r"v?\d+\.\d+\.\d+[A-Za-z0-9.-]*"
 
 
 def request_json(request, label, timeout=30):
@@ -80,7 +81,7 @@ def check_channel(token, chat_id):
 
 def find_apk(release, repository):
     tag = release["tag_name"]
-    if not re.fullmatch(r"v?\d+\.\d+\.\d+[A-Za-z0-9.-]*", tag):
+    if not re.fullmatch(RELEASE_TAG_PATTERN, tag):
         raise RuntimeError("Unexpected release tag.")
     expected_name = f"NeoIM-{tag}.apk"
     url = f"https://api.github.com/repos/{repository}/releases/{int(release['id'])}"
@@ -187,7 +188,17 @@ def main():
         raise RuntimeError("TELEGRAM_CHAT_ID must be a channel username beginning with @ or a numeric channel ID.")
     event_name = os.environ["GITHUB_EVENT_NAME"]
     if event_name == "workflow_dispatch":
-        check_channel(token, chat_id)
+        tag = os.environ.get("RELEASE_TAG", "").strip()
+        if not tag:
+            check_channel(token, chat_id)
+            return
+        if not re.fullmatch(RELEASE_TAG_PATTERN, tag):
+            raise RuntimeError("Unexpected release tag.")
+        repository = os.environ["GITHUB_REPOSITORY"]
+        url = f"https://api.github.com/repos/{repository}/releases/tags/{tag}"
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"}
+        release = request_json(Request(url, headers=headers), "GitHub release")
+        publish(token, chat_id, {"release": release, "repository": {"full_name": repository}})
     elif event_name == "release":
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         if event.get("action") == "published" and not event["release"].get("draft"):
