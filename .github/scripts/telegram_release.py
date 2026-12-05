@@ -14,7 +14,6 @@ from uuid import uuid4
 
 MAX_APK_BYTES = 50_000_000
 CAPTION_LIMIT = 1024
-MESSAGE_LIMIT = 4096
 RELEASE_TAG_PATTERN = r"v?\d+\.\d+\.\d+[A-Za-z0-9.-]*"
 
 
@@ -121,24 +120,15 @@ def text_units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
-def split_message(text, limit):
-    while text:
-        if text_units(text) <= limit:
-            yield text
-            break
-        prefix = text[:limit].encode("utf-16-le")[:limit * 2].decode("utf-16-le", errors="ignore")
-        end = len(prefix)
-        newline = text.rfind("\n", 0, end)
-        if newline >= end // 2:
-            end = newline + 1
-        yield text[:end]
-        text = text[end:]
-
-
 def format_notes(text, bold_title=False):
     lines = text.split("\n")
     formatted = []
     for index, line in enumerate(lines):
+        heading = re.fullmatch(r"\*\*(.+)\*\*", line.strip())
+        if heading:
+            formatted.append(f"<b>{escape(heading[1])}</b>")
+            continue
+        line = re.sub(r"^\s*- ", "• ", line)
         line_html = re.sub(r"`([^`]+)`", r"<code>\1</code>", escape(line))
         section = line.strip() and index + 1 < len(lines) and lines[index + 1].lstrip().startswith(("• ", "- "))
         if (bold_title and index == 0) or section:
@@ -154,11 +144,15 @@ def publish(token, chat_id, event):
     apk = download_apk(asset, repository)
     title = (release.get("name") or "").strip() or release["tag_name"]
     notes = (release.get("body") or "").strip()
-    summary = notes if notes.startswith(title) else "\n\n".join(filter(None, (title, notes)))
+    # Long GitHub notes can carry a shorter caption in a comment hidden on the release page.
+    match = re.search(r"<!-- telegram-caption\s*\n(.*?)\n-->", notes, flags=re.DOTALL)
+    caption = match[1].strip() if match else notes
+    if not caption.startswith(title):
+        caption = "\n\n".join(filter(None, (title, caption)))
     link_label = "Скачать APK с GitHub"
     caption_limit = CAPTION_LIMIT - text_units("\n\n" + link_label)
-    too_long = text_units(summary) > caption_limit
-    caption = next(split_message(title, caption_limit)).strip() if too_long else summary
+    if text_units(caption) > caption_limit:
+        raise RuntimeError("Telegram caption is too long. Add a shorter telegram-caption comment to the release notes.")
     download_link = f'<a href="{escape(asset["browser_download_url"], quote=True)}">{link_label}</a>'
     fields = {
         "chat_id": chat_id,
@@ -167,14 +161,6 @@ def publish(token, chat_id, event):
     }
     post = telegram(token, "sendDocument", fields, apk)
     print(f"Published {apk[0]} as Telegram message {post['message_id']}.")
-    if too_long:
-        for chunk in split_message(notes or summary, MESSAGE_LIMIT):
-            telegram(token, "sendMessage", {
-                "chat_id": chat_id,
-                "text": format_notes(chunk),
-                "parse_mode": "HTML",
-                "reply_parameters": {"message_id": post["message_id"]},
-            })
 
 
 def main():
